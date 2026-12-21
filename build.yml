@@ -1,0 +1,76 @@
+name: Compiler le deb
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      # Les fichiers du projet sont dans un ou plusieurs .zip à la racine du dépôt.
+      # Tous les .zip sont décompressés au même endroit (les suivants écrasent les précédents),
+      # puis on retrouve le dossier qui contient Tweak.xm : c'est lui qui est compilé.
+      - name: Décompresser les zip du projet
+        run: |
+          set -e
+          shopt -s nullglob
+          ZIPS=(*.zip)
+          if [ ${#ZIPS[@]} -eq 0 ]; then
+            echo "ERREUR : aucun fichier .zip à la racine du dépôt"
+            ls -la
+            exit 1
+          fi
+          mkdir -p /tmp/proj
+          for z in "${ZIPS[@]}"; do
+            echo "Décompression de $z"
+            unzip -o -q "$z" -d /tmp/proj
+          done
+          T=$(find /tmp/proj -name Tweak.xm -not -path '*/__MACOSX/*' | head -n1)
+          if [ -z "$T" ]; then
+            echo "ERREUR : Tweak.xm introuvable dans les zip"
+            find /tmp/proj | head -60
+            exit 1
+          fi
+          SRC=$(dirname "$T")
+          if [ ! -f "$SRC/Makefile" ]; then
+            echo "ERREUR : Makefile introuvable à côté de Tweak.xm ($SRC)"
+            ls -la "$SRC"
+            exit 1
+          fi
+          echo "Projet compilé : $SRC"
+          ls -la "$SRC"
+          echo "SRC=$SRC" >> "$GITHUB_ENV"
+
+      - name: Installer Theos
+        uses: Randomblock1/theos-action@v1
+
+      - name: Installer le SDK iOS 10.3
+        run: |
+          export THEOS="${THEOS:-$HOME/theos}"
+          mkdir -p "$THEOS/sdks"
+          if ! ls -d "$THEOS"/sdks/iPhoneOS10.3*.sdk >/dev/null 2>&1; then
+            git clone --depth=1 https://github.com/theos/sdks /tmp/sdks
+            cp -R /tmp/sdks/iPhoneOS10.3*.sdk "$THEOS/sdks/" || { echo "ERREUR : aucun SDK iPhoneOS10.3 dans theos/sdks"; ls /tmp/sdks; exit 1; }
+          fi
+          SDK=$(ls -d "$THEOS"/sdks/iPhoneOS10.3*.sdk | head -n1)
+          VER=$(basename "$SDK" .sdk | sed 's/^iPhoneOS//')
+          echo "SDK utilisé : $SDK (version $VER)"
+          echo "SDKVER=$VER" >> "$GITHUB_ENV"
+
+      - name: Compiler (armv7, iOS 9.0 minimum)
+        run: |
+          export THEOS="${THEOS:-$HOME/theos}"
+          cd "$SRC"
+          make package FINALPACKAGE=1 SDKVER="$SDKVER"
+          ls -l packages
+          dpkg-deb -I packages/*.deb
+
+      - name: Publier le .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: ${{ env.SRC }}/packages/*.deb
